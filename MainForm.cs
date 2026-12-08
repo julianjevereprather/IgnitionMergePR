@@ -1173,7 +1173,7 @@ namespace Ignition
         Panel BuildPrsCard()
         {
             var card = DarkCard(L.T("PRs"), out var body, scroll: false);
-            prsPage = new PrMergePage(pkg, Log, () => game != null) { Dock = DockStyle.Fill };
+            prsPage = new PrMergePage(pkg, Log, () => game != null, () => darner ? Darner.Repo : LarpRepo) { Dock = DockStyle.Fill };
             body.Controls.Add(prsPage);
             return card;
         }

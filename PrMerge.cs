@@ -1,4 +1,4 @@
-// Reviewing, backing up, and merging pull requests from larpcity/larp cleanly into the local larp folder.
+// Reviewing, backing up, and merging pull requests from the selected GitHub repository into a local target folder.
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -56,7 +56,17 @@ namespace Ignition
 
     static class PrMerge
     {
-        public const string DefaultPrRepo = GitHub.LarpCityRepo; // "larpcity/larp"
+        // Entries written before repository support always belonged to LarpCity.
+        const string LegacyPrRepo = GitHub.LarpCityRepo;
+
+        internal static string RequireRepo(string repo)
+        {
+            repo = (repo ?? "").Trim();
+            if (!Regex.IsMatch(repo, @"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$") ||
+                repo.Split('/').Any(part => part == "." || part == ".."))
+                throw new ArgumentException("A GitHub repository in owner/name format is required.", nameof(repo));
+            return repo;
+        }
         const string BackupPrefix = "larp-pr-";
         const int KeepPrBackups = 10;
 
@@ -101,12 +111,35 @@ namespace Ignition
             }
         }
 
-        public static List<LarpPrSummary> FetchOpenPrs(string repo = DefaultPrRepo, int perPage = 40)
+        internal static IEnumerable<Dictionary<string, object>> ReadPages(string url, int perPage, Func<string, string> fetch = null)
         {
-            string json = GetString($"https://api.github.com/repos/{repo}/pulls?state=open&sort=updated&direction=desc&per_page={perPage}");
             var ser = new JavaScriptSerializer { MaxJsonLength = int.MaxValue };
+            if (fetch == null) fetch = address => GetString(address);
+            for (int page = 1; ; page++)
+            {
+                var items = ser.Deserialize<object[]>(fetch($"{url}&per_page={perPage}&page={page}"));
+                if (items == null) throw new IOException("GitHub returned an invalid list response.");
+                foreach (var item in items) yield return (Dictionary<string, object>)item;
+                if (items.Length < perPage) yield break;
+            }
+        }
+
+        // Isolate automatic restore and retention by repository AND target folder.
+        internal static string BackupDirectory(Package pkg, string repo, string targetDir)
+        {
+            string key = RequireRepo(repo).ToLowerInvariant() + "\n" +
+                Path.GetFullPath(targetDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar).ToUpperInvariant();
+            using (var sha = System.Security.Cryptography.SHA256.Create())
+                return Path.Combine(pkg.Root, "backups", "pr-merges",
+                    BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(key))).Replace("-", "").ToLowerInvariant());
+        }
+
+        public static List<LarpPrSummary> FetchOpenPrs(string repo, int perPage = 100)
+        {
+            repo = RequireRepo(repo);
+            if (perPage < 1 || perPage > 100) throw new ArgumentOutOfRangeException(nameof(perPage));
             var list = new List<LarpPrSummary>();
-            foreach (var o in ser.Deserialize<object[]>(json).OfType<Dictionary<string, object>>())
+            foreach (var o in ReadPages($"https://api.github.com/repos/{repo}/pulls?state=open&sort=updated&direction=desc", perPage))
             {
                 var pr = new LarpPrSummary
                 {
@@ -130,8 +163,9 @@ namespace Ignition
             return list;
         }
 
-        public static (LarpPrSummary Summary, List<LarpPrFile> Files) InspectPr(int prNumber, string repo = DefaultPrRepo)
+        public static (LarpPrSummary Summary, List<LarpPrFile> Files) InspectPr(int prNumber, string repo)
         {
+            repo = RequireRepo(repo);
             var ser = new JavaScriptSerializer { MaxJsonLength = int.MaxValue };
             string prJson = GetString($"https://api.github.com/repos/{repo}/pulls/{prNumber}");
             var po = ser.Deserialize<Dictionary<string, object>>(prJson);
@@ -146,9 +180,8 @@ namespace Ignition
             if (po.TryGetValue("user", out var uo) && uo is Dictionary<string, object> ud && ud.TryGetValue("login", out var lg))
                 summary.Author = lg as string ?? "";
 
-            string filesJson = GetString($"https://api.github.com/repos/{repo}/pulls/{prNumber}/files?per_page=100");
             var files = new List<LarpPrFile>();
-            foreach (var fo in ser.Deserialize<object[]>(filesJson).OfType<Dictionary<string, object>>())
+            foreach (var fo in ReadPages($"https://api.github.com/repos/{repo}/pulls/{prNumber}/files?", 100))
             {
                 files.Add(new LarpPrFile
                 {
@@ -159,17 +192,20 @@ namespace Ignition
                     Patch = fo.TryGetValue("patch", out var pt) ? pt as string ?? "" : "",
                 });
             }
+            // GitHub caps this endpoint at 3,000 files. Never merge an incomplete inspection.
+            if (po.TryGetValue("changed_files", out var changed) && Convert.ToInt32(changed) != files.Count)
+                throw new IOException("GitHub did not return every changed file. This PR cannot be safely inspected or merged.");
             return (summary, files);
         }
 
-        public static string DownloadPatch(int prNumber, string repo = DefaultPrRepo) =>
-            GetString($"https://patch-diff.githubusercontent.com/raw/{repo}/pull/{prNumber}.patch", "text/plain");
+        public static string DownloadPatch(int prNumber, string repo) =>
+            GetString($"https://patch-diff.githubusercontent.com/raw/{RequireRepo(repo)}/pull/{prNumber}.patch", "text/plain");
 
-        public static List<FileInfo> ListBackups(Package pkg)
+        public static List<FileInfo> ListBackups(Package pkg, string repo, string targetDir)
         {
             try
             {
-                var d = new DirectoryInfo(Path.Combine(pkg.Root, "backups"));
+                var d = new DirectoryInfo(BackupDirectory(pkg, repo, targetDir));
                 return d.Exists
                     ? d.GetFiles(BackupPrefix + "*.zip").OrderByDescending(f => f.Name, StringComparer.Ordinal).ToList()
                     : new List<FileInfo>();
@@ -177,9 +213,9 @@ namespace Ignition
             catch { return new List<FileInfo>(); }
         }
 
-        public static string CreateBackup(Package pkg, int prNumber, string targetDir)
+        public static string CreateBackup(Package pkg, int prNumber, string targetDir, string repo)
         {
-            string backupDir = Path.Combine(pkg.Root, "backups");
+            string backupDir = BackupDirectory(pkg, repo, targetDir);
             Directory.CreateDirectory(backupDir);
             string zipPath = Path.Combine(backupDir, $"{BackupPrefix}{prNumber}-{DateTime.Now:yyyy-MM-dd-HHmmss}.zip");
 
@@ -199,7 +235,7 @@ namespace Ignition
                 }
             }
 
-            foreach (var old in ListBackups(pkg).Skip(KeepPrBackups))
+            foreach (var old in ListBackups(pkg, repo, targetDir).Skip(KeepPrBackups))
                 try { old.Delete(); } catch { }
 
             return zipPath;
@@ -216,14 +252,14 @@ namespace Ignition
                 {
                     if (entry.FullName.EndsWith("/") || entry.FullName.EndsWith("\\")) continue;
                     string dest = Path.GetFullPath(Path.Combine(targetDir, entry.FullName.Replace('/', '\\')));
-                    if (!dest.StartsWith(Path.GetFullPath(targetDir), StringComparison.OrdinalIgnoreCase)) continue;
+                    if (!dest.StartsWith(Path.GetFullPath(targetDir).TrimEnd('\\', '/') + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)) continue;
                     Directory.CreateDirectory(Path.GetDirectoryName(dest));
                     entry.ExtractToFile(dest, overwrite: true);
                 }
             }
         }
 
-        public static HashSet<int> GetMergedPrNumbers(string targetDir)
+        public static HashSet<int> GetMergedPrNumbers(string targetDir, string repo)
         {
             var set = new HashSet<int>();
             try
@@ -234,7 +270,9 @@ namespace Ignition
                 var arr = ser.Deserialize<object[]>(File.ReadAllText(manifest, Encoding.UTF8));
                 if (arr == null) return set;
                 foreach (var item in arr.OfType<Dictionary<string, object>>())
-                    if (item.TryGetValue("pr", out var p)) set.Add(Convert.ToInt32(p));
+                    if (string.Equals(item.TryGetValue("repo", out var source) ? source as string : LegacyPrRepo,
+                                      repo, StringComparison.OrdinalIgnoreCase) && item.TryGetValue("pr", out var p))
+                        set.Add(Convert.ToInt32(p));
             }
             catch { }
             return set;
@@ -244,11 +282,11 @@ namespace Ignition
             Package pkg,
             int prNumber,
             string targetDir,
-            string repo = DefaultPrRepo,
+            string repo,
             Action<string> progress = null)
         {
             if (string.IsNullOrWhiteSpace(targetDir) || !Directory.Exists(targetDir))
-                return new PrMergeOutcome { Success = false, Message = L.T("Target larp folder does not exist.") };
+                return new PrMergeOutcome { Success = false, Message = L.T("Target folder does not exist.") };
 
             progress?.Invoke(L.F("Inspecting PR #{0}…", prNumber));
             var (summary, files) = InspectPr(prNumber, repo);
@@ -256,10 +294,16 @@ namespace Ignition
                 return new PrMergeOutcome { Success = false, Message = L.F("PR #{0} has no file changes.", prNumber) };
 
             bool needsCargo = files.Any(f => f.IsRustSource);
-            bool hasGitRepo = Directory.Exists(Path.Combine(targetDir, ".git"));
+            bool hasGitRepo = Directory.Exists(Path.Combine(targetDir, ".git")) || File.Exists(Path.Combine(targetDir, ".git"));
+            bool useGit = hasGitRepo && IsGitAvailable();
+            if (hasGitRepo && !useGit)
+                return new PrMergeOutcome { Message = L.T("This target is a source checkout, but Git is unavailable to Ignition. Install Git in the same Windows/Wine environment before applying a PR.") };
+            if (!useGit && (repo.Equals(Darner.Repo, StringComparison.OrdinalIgnoreCase) ||
+                           files.Any(f => !f.IsRuntimeAsset || f.IsRustSource || f.Status == "renamed")))
+                return new PrMergeOutcome { Message = L.F("This PR needs a source checkout of {0} and Git. The installed-file patcher only supports runtime assets in larp-compatible layouts.", repo) };
 
             progress?.Invoke(L.T("Creating pre-merge backup…"));
-            string backupZip = CreateBackup(pkg, prNumber, targetDir);
+            string backupZip = CreateBackup(pkg, prNumber, targetDir, repo);
 
             progress?.Invoke(L.F("Downloading patch for PR #{0}…", prNumber));
             string patchText = DownloadPatch(prNumber, repo);
@@ -268,7 +312,7 @@ namespace Ignition
 
             try
             {
-                if (hasGitRepo && IsGitAvailable())
+                if (useGit)
                 {
                     progress?.Invoke(L.T("Checking patch cleanly with git apply --check…"));
                     var check = RunTool("git", $"apply --check \"{tempPatch}\"", targetDir);
@@ -284,7 +328,7 @@ namespace Ignition
                     }
 
                     progress?.Invoke(L.F("Merging PR #{0}…", prNumber));
-                    var apply = RunTool("git", $"apply --3way \"{tempPatch}\"", targetDir);
+                    var apply = RunTool("git", $"apply \"{tempPatch}\"", targetDir);
                     if (apply.ExitCode != 0)
                     {
                         RestoreBackup(backupZip, targetDir);
@@ -300,17 +344,6 @@ namespace Ignition
                 else
                 {
                     // Non-git Ignition package directory: apply runtime/shader hunks cleanly with exact context checks
-                    if (needsCargo && !hasGitRepo)
-                    {
-                        return new PrMergeOutcome
-                        {
-                            Success = false,
-                            BackupZip = backupZip,
-                            NeedsCargoBuild = true,
-                            Message = L.F("PR #{0} modifies Rust source files (*.rs / Cargo.toml), but your larp folder is a pre-built release without a .git repository or Rust toolchain. Point the target folder to a cloned larpcity/larp repo to merge source PRs.", prNumber)
-                        };
-                    }
-
                     progress?.Invoke(L.T("Applying runtime/shader patch hunks…"));
                     try
                     {
@@ -329,7 +362,7 @@ namespace Ignition
                     }
                 }
 
-                RecordMergedPr(targetDir, prNumber, summary.Title, backupZip, files);
+                RecordMergedPr(targetDir, repo, prNumber, summary.Title, backupZip, files);
 
                 return new PrMergeOutcome
                 {
@@ -337,8 +370,8 @@ namespace Ignition
                     BackupZip = backupZip,
                     NeedsCargoBuild = needsCargo,
                     Message = needsCargo
-                        ? L.F("PR #{0} merged cleanly. Rust source files changed—run 'cargo build --release -p larp' to rebuild larp.exe.", prNumber)
-                        : L.F("PR #{0} merged cleanly. Backup saved to backups\\{1}.", prNumber, Path.GetFileName(backupZip))
+                        ? L.F("PR #{0} merged cleanly. Rust source files changed; follow the selected repository's build instructions before running the updated program.", prNumber)
+                        : L.F("PR #{0} merged cleanly. Backup saved to {1}.", prNumber, backupZip)
                 };
             }
             finally
@@ -353,7 +386,7 @@ namespace Ignition
             {
                 string mappedRel = MapRepoPathToIgnition(targetDir, f.Filename);
                 string fullPath = Path.GetFullPath(Path.Combine(targetDir, mappedRel));
-                if (!fullPath.StartsWith(Path.GetFullPath(targetDir), StringComparison.OrdinalIgnoreCase))
+                if (!fullPath.StartsWith(Path.GetFullPath(targetDir).TrimEnd('\\', '/') + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
                     throw new InvalidOperationException("Invalid path in PR: " + f.Filename);
 
                 if (string.Equals(f.Status, "removed", StringComparison.OrdinalIgnoreCase))
@@ -447,7 +480,7 @@ namespace Ignition
             return string.Join(lineEnding, lines);
         }
 
-        static void RecordMergedPr(string targetDir, int prNumber, string title, string backupZip, List<LarpPrFile> files)
+        static void RecordMergedPr(string targetDir, string repo, int prNumber, string title, string backupZip, List<LarpPrFile> files)
         {
             string manifestPath = Path.Combine(targetDir, "ignition-merged-prs.json");
             var ser = new JavaScriptSerializer();
@@ -464,6 +497,7 @@ namespace Ignition
 
             list.Add(new Dictionary<string, object>
             {
+                ["repo"] = RequireRepo(repo),
                 ["pr"] = prNumber,
                 ["title"] = title,
                 ["mergedAtUtc"] = DateTime.UtcNow.ToString("o"),
