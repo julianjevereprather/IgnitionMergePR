@@ -106,7 +106,7 @@ namespace Ignition
             if (!Shelled) return;
             string shell = ShellKind;
             sidebar.Visible = false;
-            tabPlay.Glyph = ""; tabSettings.Glyph = ""; tabLog.Glyph = ""; tabCrash.Glyph = ""; tabMods.Glyph = ""; tabSaves.Glyph = "";
+            tabPlay.Glyph = ""; tabSettings.Glyph = ""; tabLog.Glyph = ""; tabCrash.Glyph = ""; tabMods.Glyph = ""; tabPrs.Glyph = ""; tabSaves.Glyph = "";
 
             brand = new BrandMark { MarkOnly = shell == "library" };
             if (shell == "dashboard") brand.Ink = Theme.Heading;

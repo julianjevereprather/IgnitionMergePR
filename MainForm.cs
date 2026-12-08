@@ -19,7 +19,7 @@ namespace Ignition
 
         Sidebar sidebar;
         HeroPanel hero;
-        TabButton tabPlay, tabMods, tabSaves, tabSettings, tabLog, tabCrash;
+        TabButton tabPlay, tabMods, tabPrs, tabSaves, tabSettings, tabLog, tabCrash;
 
         /// <summary>The game starts with Darner, not larp (Settings > Translation layer; fixed while Ignition runs).</summary>
         bool darner => pkg.IsDarner;
@@ -27,7 +27,7 @@ namespace Ignition
         string LayerName => darner ? "Darner" : "larp";
 
         /// <summary>The tabs in reading order.</summary>
-        TabButton[] TabOrder => new[] { tabPlay, tabMods, tabSaves, tabSettings, tabLog, tabCrash };
+        TabButton[] TabOrder => new[] { tabPlay, tabMods, tabPrs, tabSaves, tabSettings, tabLog, tabCrash };
 
         // Play page
         OverlayLabel heroTitle, heroSub, heroStatus, heroFolder;
@@ -57,8 +57,9 @@ namespace Ignition
         Panel logCard;
 
         // Crash page
-        Panel crashCard, modsCard, savesCard;
+        Panel crashCard, modsCard, prsCard, savesCard;
         ModsPage modsPage;
+        PrMergePage prsPage;
         SavesPage savesPage;
         TextBox logBox;
 
@@ -129,11 +130,12 @@ namespace Ignition
 
             tabPlay = new TabButton(L.T("Play"));
             tabMods = new TabButton(L.T("Mods"));
+            tabPrs = new TabButton(L.T("PRs"));
             tabSaves = new TabButton(L.T("Saves"));
             tabSettings = new TabButton(L.T("Settings"));
             tabLog = new TabButton(L.T("Log"));
             tabCrash = new TabButton(L.T("Crash"));
-            foreach (var t in new[] { tabPlay, tabMods, tabSaves, tabSettings, tabLog, tabCrash })
+            foreach (var t in new[] { tabPlay, tabMods, tabPrs, tabSaves, tabSettings, tabLog, tabCrash })
             {
                 var tab = t;
                 tab.Click += (s, e) =>
@@ -186,6 +188,8 @@ namespace Ignition
             crashCard = BuildCrashCard();
             modsCard = BuildModsCard();
             hero.Controls.Add(modsCard);
+            prsCard = BuildPrsCard();
+            hero.Controls.Add(prsCard);
             savesCard = BuildSavesCard();
             hero.Controls.Add(savesCard);
             hero.Controls.Add(settingsCard);
@@ -391,6 +395,7 @@ namespace Ignition
             Rectangle Parked(Panel card, Rectangle r) => CardOnScreen(card) ? r : new Rectangle(-card.Width - Z(200), card.Top, card.Width, card.Height);
             var crashBounds = Parked(crashCard, settingsBounds);
             var modsBounds = Parked(modsCard, area);
+            var prsBounds = Parked(prsCard, area);
             var savesBounds = Parked(savesCard, area);
             settingsBounds = Parked(settingsCard, settingsBounds);
             logBounds = Parked(logCard, logBounds);
@@ -398,6 +403,7 @@ namespace Ignition
             if (logCard.Bounds != logBounds) logCard.Bounds = logBounds;
             if (crashCard.Bounds != crashBounds) crashCard.Bounds = crashBounds;
             if (modsCard.Bounds != modsBounds) modsCard.Bounds = modsBounds;
+            if (prsCard.Bounds != prsBounds) prsCard.Bounds = prsBounds;
             if (savesCard.Bounds != savesBounds) savesCard.Bounds = savesBounds;
         }
 
@@ -557,6 +563,8 @@ namespace Ignition
             tabCrash.Selected = tab == tabCrash;
             tabMods.Selected = tab == tabMods;
             if (tab == tabMods) { if (modsSub == 0) modsPage.Opened(); else ReShadeOpened(); }
+            tabPrs.Selected = tab == tabPrs;
+            if (tab == tabPrs) { prsPage.Opened(); BeginInvoke((Action)(() => { sidebar.Invalidate(true); hero.Invalidate(true); prsCard.Invalidate(true); })); }
             tabSaves.Selected = tab == tabSaves;
             if (tab == tabSaves) savesPage.Opened();
             foreach (var c in PlayControls) c.Visible = tab == tabPlay;
@@ -907,8 +915,8 @@ namespace Ignition
         bool CardOnScreen(Panel card) => card != null && CardOf(currentPage) == card;
 
         /// <summary>The card a tab shows (null for Play).</summary>
-        Panel CardOf(TabButton tab) => tab == tabSettings ? settingsCard : tab == tabLog ? logCard : tab == tabCrash ? crashCard : tab == tabMods ? modsCard : tab == tabSaves ? savesCard : null;
-        Panel[] Cards => new[] { settingsCard, logCard, crashCard, modsCard, savesCard };
+        Panel CardOf(TabButton tab) => tab == tabSettings ? settingsCard : tab == tabLog ? logCard : tab == tabCrash ? crashCard : tab == tabMods ? modsCard : tab == tabPrs ? prsCard : tab == tabSaves ? savesCard : null;
+        Panel[] Cards => new[] { settingsCard, logCard, crashCard, modsCard, prsCard, savesCard };
 
         /// <summary>Slides a picture of the card up into place, then puts the real card back.</summary>
         /// <summary>Brings a card in: a picture of it eases up a little and fades in over the page, the way the
@@ -1025,6 +1033,7 @@ namespace Ignition
                 // the mods page fills in while the card moves (the list arrives from the web): what changed then
                 // was dropped with the motion, so it's drawn for real
                 if (m.Live == modsCard) RedrawWindow(modsPage.Handle, IntPtr.Zero, IntPtr.Zero, RDW_INVALIDATE | RDW_ALLCHILDREN);
+                if (m.Live == prsCard) RedrawWindow(prsPage.Handle, IntPtr.Zero, IntPtr.Zero, RDW_INVALIDATE | RDW_ALLCHILDREN);
                 if (m.Live == savesCard) RedrawWindow(savesPage.Handle, IntPtr.Zero, IntPtr.Zero, RDW_INVALIDATE | RDW_ALLCHILDREN);
             }
             hero.Update();
@@ -1158,6 +1167,15 @@ namespace Ignition
             if (!c.IsHandleCreated) return;
             SendMessage(c.Handle, WM_SETREDRAW, (IntPtr)1, IntPtr.Zero);
             RedrawWindow(c.Handle, IntPtr.Zero, IntPtr.Zero, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+        }
+
+        /// <summary>The PRs tab: review, back up, and merge larpcity/larp pull requests.</summary>
+        Panel BuildPrsCard()
+        {
+            var card = DarkCard(L.T("PRs"), out var body, scroll: false);
+            prsPage = new PrMergePage(pkg, Log, () => game != null) { Dock = DockStyle.Fill };
+            body.Controls.Add(prsPage);
+            return card;
         }
 
         /// <summary>The Saves tab: the game's saves, with the picture each keeps.</summary>
