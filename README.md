@@ -1,3 +1,13 @@
+# IgnitionMergePR
+
+This is my personal fork of [Ignition](https://github.com/zro-zro-zro-zro/Ignition), where I keep my changes and test things.
+
+My changes add a PR tab that follows the repository selected in setup or settings, including custom forks, with repository-specific merge history and backups.
+
+The original launcher is made by zro. See the [original project](https://github.com/zro-zro-zro-zro/Ignition) for its releases and documentation.
+
+---
+
 <div align="center">
 
 <img src="mark.png" width="96" alt="Ignition logo">
